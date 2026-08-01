@@ -19,11 +19,11 @@
 //!
 //! ## What a consuming app must do
 //!
-//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.1.0" }`).
+//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.0" }`).
 //! 2. Manage the state: `app.manage(HitRegions::default())` and
 //!    `app.manage(Arc::new(Watchdog::default()))` on the `Builder`.
 //! 3. Register the commands in `invoke_handler!`:
-//!    `generate_handler![hit_regions::update_hit_regions, hit_regions::set_overlay_focus, hit_regions::primary_display_size]`.
+//!    `generate_handler![hit_regions::update_hit_regions, hit_regions::set_overlay_focus, hit_regions::primary_display_size, hit_regions::cursor_position]`.
 //! 4. In `setup()`: size the window to `overlay_bounds()`, call
 //!    `mark_non_rude(hwnd)`, `spawn_cursor_poll_thread(app.handle().clone())`,
 //!    and `spawn_watchdog(app.handle().clone())`.
@@ -34,8 +34,8 @@ pub mod hit_regions;
 pub mod overlay_watchdog;
 
 pub use hit_regions::{
-    mark_non_rude, overlay_bounds, primary_display_size, set_overlay_focus,
-    spawn_cursor_poll_thread, update_hit_regions, virtual_desktop_bounds, DisplaySize, HitRegions,
-    NamedRect, Rect,
+    cursor_position, mark_non_rude, overlay_bounds, primary_display_size, set_overlay_focus,
+    spawn_cursor_poll_thread, update_hit_regions, virtual_desktop_bounds, CursorPosition,
+    DisplaySize, HitRegions, NamedRect, Rect,
 };
 pub use overlay_watchdog::{exit_app, hide_window, show_window, spawn_watchdog, Watchdog};

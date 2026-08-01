@@ -52,19 +52,20 @@ few calls in `setup()`.
 | `update_hit_regions(state, regions)` | `#[tauri::command]` — replace the whole region map. |
 | `set_overlay_focus(window, focused)` | `#[tauri::command]` — grant/release keyboard focus (click-driven only). |
 | `primary_display_size(app)` | `#[tauri::command]` — logical (CSS-pixel) size of the primary monitor, for sizing overlay UI against the display. Returns `DisplaySize { width, height }` (physical ÷ scale factor). |
-| `spawn_cursor_poll_thread(app)` | Background ~60 Hz cursor loop. |
+| `cursor_position(window)` | `#[tauri::command]` — the current global cursor position on demand, as `CursorPosition { x, y }` in logical CSS pixels relative to the window's top-left. Not gated by click-through state. |
+| `spawn_cursor_poll_thread(app)` | Background ~60 Hz cursor loop; emits the `cursor-moved` event (`{ x, y }`, same coordinate space as the command) from this thread when the position changes. |
 | `spawn_watchdog(app)` | Failsafe thread (hide/exit on stale heartbeats). Requires `Arc<Watchdog>` managed. |
 | `Watchdog` | Shared watchdog state (`default()`, `apply_env()`, `is_enabled()`, `set_enabled()`, `mark_ready()`, `heartbeat()`). |
 | `show_window(app)` / `hide_window(app)` / `exit_app(app, code)` | Window control used by the watchdog (and your own event handlers). |
 | `mark_non_rude(hwnd)` | Rude Window Manager exemption + shell poke. |
 | `overlay_bounds()` / `virtual_desktop_bounds()` | Physical bounds the overlay window should cover. |
-| `Rect` / `NamedRect` / `DisplaySize` | Serializable types: region geometry (`focusable` metadata included) and logical display size. |
+| `Rect` / `NamedRect` / `DisplaySize` / `CursorPosition` | Serializable types: region geometry (`focusable` metadata included), logical display size, and logical cursor position. |
 
 ## Wiring it into your app
 
 ```toml
 [dependencies]
-hit_regions = { package = "hit-regions-rs", git = "https://github.com/Elixir-Piloting/hit-regions-rs", tag = "v1.1.0" }
+hit_regions = { package = "hit-regions-rs", git = "https://github.com/Elixir-Piloting/hit-regions-rs", tag = "v1.2.0" }
 ```
 
 ```rust
@@ -78,6 +79,7 @@ tauri::Builder::default()
         hit_regions::update_hit_regions,
         hit_regions::set_overlay_focus,
         hit_regions::primary_display_size,
+        hit_regions::cursor_position,
     ])
     .setup(|app| {
         let window = app.get_webview_window("main").unwrap();
@@ -125,9 +127,32 @@ To size overlay UI against the display, hit-regions-web's `useDisplaySize` hook
 calls the `primary_display_size` command above. The overlay never moves between
 monitors, so the result can be fetched once and cached.
 
+### Cursor position (command + event)
+
+The engine exposes the global cursor position in **logical CSS pixels relative
+to the window's top-left** — the exact space `getBoundingClientRect()` and the
+hit-region rects use. Physical pixels are converted by subtracting the window's
+physical origin and dividing by the scale factor, i.e. the inverse of the
+rect→physical mapping the polling loop already performs.
+
+Two ways to get it, same coordinate space and same value:
+
+- **`cursor_position(window)` command** — on-demand, for one-shot reads (mount,
+  click handlers, throttled polls).
+- **`cursor-moved` event** — a continuous stream, emitted by the *existing*
+  polling thread (~60 Hz tick) whenever the position changes. It rides the
+  loop that already reads `GetCursorPos` for hit-testing, so it adds no second
+  thread and no extra system calls; emitting only on change (not every tick)
+  keeps the stream quiet while the cursor is still.
+
+The value is always the true global cursor position — it is **not** gated by
+click-through state, so it updates whether or not the cursor is inside a
+registered hit region. On the frontend, `useCursorPosition` from
+`hit-regions-web` subscribes to this event for you.
+
 ## Versioning
 
-Pinned by consumers to git tags (`tag = "v1.1.0"`). Bump by committing changes
+Pinned by consumers to git tags (`tag = "v1.2.0"`). Bump by committing changes
 to this repo and creating a new tag; point the dependency at the new tag.
 
 ## License

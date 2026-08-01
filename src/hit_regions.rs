@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -116,6 +116,22 @@ impl HitRegions {
             cursor_x >= left && cursor_x <= right && cursor_y >= top && cursor_y <= bottom
         })
     }
+
+    /// Convert a physical screen position to the logical (CSS-pixel) position
+    /// relative to the window's top-left, using the scale factor and window
+    /// offset this thread froze at startup — the same numbers the polling loop
+    /// uses to map rects, so the event stream and rect intersection stay in one
+    /// coordinate space.
+    fn to_logical_position(&self, cursor_x: f64, cursor_y: f64) -> CursorPosition {
+        let inner = self.inner.lock().unwrap();
+        physical_to_logical(
+            cursor_x,
+            cursor_y,
+            inner.offset_x,
+            inner.offset_y,
+            inner.scale_factor,
+        )
+    }
 }
 
 /// Replace the full hit-region map. The frontend always sends the complete set.
@@ -151,6 +167,38 @@ pub fn primary_display_size(app: tauri::AppHandle) -> Result<DisplaySize, String
         width: size.width as f64 / scale,
         height: size.height as f64 / scale,
     })
+}
+
+/// The global cursor position in logical (CSS-pixel) coordinates, relative to
+/// the overlay window's top-left corner — the same space `getBoundingClientRect()`
+/// reports and rects are expressed in. This is the value the poll loop emits as
+/// `cursor-moved`; the command returns it on demand.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct CursorPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Return the current global cursor position in the crate's coordinate space:
+/// logical CSS pixels relative to the window's top-left (physical pixels minus
+/// the window origin, divided by the scale factor).
+///
+/// Unlike the `cursor-moved` event, this is on-demand — useful for one-shot
+/// reads (e.g. on mount, or in a click handler). It always reports the real
+/// global position; it is not gated by click-through state.
+#[tauri::command]
+pub fn cursor_position(window: WebviewWindow) -> Result<CursorPosition, String> {
+    let (px, py) =
+        cursor_position_physical().ok_or_else(|| "failed to read the global cursor".to_string())?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let origin = window.outer_position().map_err(|e| e.to_string())?;
+    Ok(physical_to_logical(
+        px,
+        py,
+        origin.x as f64,
+        origin.y as f64,
+        scale,
+    ))
 }
 
 /// Grant (or release) keyboard focus for the overlay window.
@@ -318,12 +366,28 @@ fn broadcast_shellhook(msg: u32, wparam: u32, lparam: isize) {
     }
 }
 
-fn cursor_position() -> Option<(f64, f64)> {
+fn cursor_position_physical() -> Option<(f64, f64)> {
     let mut pt = POINT::default();
     // SAFETY: GetCursorPos writes into a valid POINT; the windows crate maps the
     // OS error value into the returned Result.
     unsafe { GetCursorPos(&mut pt).ok()? };
     Some((pt.x as f64, pt.y as f64))
+}
+
+/// Convert a physical screen position to the crate's logical coordinate space:
+/// CSS pixels relative to the window's top-left. `origin` is the window's
+/// physical top-left; `scale` is the device-pixel ratio.
+fn physical_to_logical(
+    px: f64,
+    py: f64,
+    origin_x: f64,
+    origin_y: f64,
+    scale: f64,
+) -> CursorPosition {
+    CursorPosition {
+        x: (px - origin_x) / scale,
+        y: (py - origin_y) / scale,
+    }
 }
 
 /// Spawn the background cursor-polling thread (~60 Hz).
@@ -352,13 +416,25 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
         }
 
         let mut last_ignore: Option<bool> = None;
+        let mut last_cursor: Option<(f64, f64)> = None;
         loop {
             if let Some(hwnd) = hwnd {
                 assert_toolwindow(hwnd);
             }
 
-            let should_ignore = match cursor_position() {
+            let should_ignore = match cursor_position_physical() {
                 Some((x, y)) => {
+                    // Expose the cursor to the frontend, in the same logical
+                    // coordinate space as the rects. Reuses this thread's frozen
+                    // scale/offset, and only emits when the position changed, so
+                    // a resting cursor doesn't produce a 60 Hz event stream.
+                    if last_cursor != Some((x, y)) {
+                        last_cursor = Some((x, y));
+                        let state = app.state::<HitRegions>();
+                        if let Err(e) = window.emit("cursor-moved", state.to_logical_position(x, y)) {
+                            log::error!("failed to emit cursor-moved: {e}");
+                        }
+                    }
                     let state = app.state::<HitRegions>();
                     !state.cursor_is_inside(x, y)
                 }
@@ -375,4 +451,41 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(16)); // ~60 Hz
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::physical_to_logical;
+
+    #[test]
+    fn converts_physical_to_logical_at_200_percent_dpi() {
+        // 200% DPI: one CSS pixel = two physical pixels.
+        let pos = physical_to_logical(200.0, 100.0, 0.0, 0.0, 2.0);
+        assert_eq!(pos.x, 100.0);
+        assert_eq!(pos.y, 50.0);
+    }
+
+    #[test]
+    fn converts_with_a_nonzero_window_origin_and_noninteger_scale() {
+        // Window's top-left at physical (1920, 0), 150% DPI.
+        let pos = physical_to_logical(1920.0 + 300.0, 150.0, 1920.0, 0.0, 1.5);
+        assert_eq!(pos.x, 200.0);
+        assert_eq!(pos.y, 100.0);
+    }
+
+    #[test]
+    fn converts_with_a_negative_virtual_desktop_origin() {
+        // Secondary monitor left of the primary: the virtual desktop origin is
+        // negative in physical screen space.
+        let pos = physical_to_logical(-1920.0 + 80.0, -1080.0 + 40.0, -1920.0, -1080.0, 2.0);
+        assert_eq!(pos.x, 40.0);
+        assert_eq!(pos.y, 20.0);
+    }
+
+    #[test]
+    fn converts_at_scale_one() {
+        let pos = physical_to_logical(123.0, 456.0, 0.0, 0.0, 1.0);
+        assert_eq!(pos.x, 123.0);
+        assert_eq!(pos.y, 456.0);
+    }
 }

@@ -104,8 +104,9 @@ tauri::Builder::default()
 
 The frontend half of the system is
 [`hit-regions-web`](https://github.com/Elixir-Piloting/hit-regions-web). It
-sends regions via `update_hit_regions` and drives focus via
-`set_overlay_focus`. Your frontend must also feed the watchdog:
+sends regions via `update_hit_regions`, drives focus via `set_overlay_focus`,
+and — via its `useOverlayLifecycle` hook — feeds the watchdog the events below.
+If you hand-roll the frontend instead of using the hook, it must emit:
 
 - `overlay-ready` — emitted once when the page has rendered. The window is
   created hidden and only shown after this.

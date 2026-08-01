@@ -124,6 +124,35 @@ pub fn update_hit_regions(state: State<'_, HitRegions>, regions: Vec<NamedRect>)
     state.replace(regions);
 }
 
+/// Logical (CSS-pixel) size of a monitor — `physical_size / scale_factor`, the
+/// same coordinate space `getBoundingClientRect()` reports on the frontend.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct DisplaySize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Return the primary monitor's logical size, for sizing overlay UI (e.g. an
+/// island that defaults to half the display width).
+///
+/// `overlay_bounds()`/`virtual_desktop_bounds()` only expose the union of all
+/// monitors in physical pixels; this is the per-monitor, scale-aware answer the
+/// frontend actually measures against. Read once — the overlay never moves
+/// between monitors, so callers can cache the result.
+#[tauri::command]
+pub fn primary_display_size(app: tauri::AppHandle) -> Result<DisplaySize, String> {
+    let monitor = app
+        .primary_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "no primary monitor found".to_string())?;
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    Ok(DisplaySize {
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+    })
+}
+
 /// Grant (or release) keyboard focus for the overlay window.
 ///
 /// The overlay is created `focusable: false` — tao adds `WS_EX_NOACTIVATE`, so

@@ -51,19 +51,20 @@ few calls in `setup()`.
 | `HitRegions` | Managed state; `app.manage(HitRegions::default())`. |
 | `update_hit_regions(state, regions)` | `#[tauri::command]` — replace the whole region map. |
 | `set_overlay_focus(window, focused)` | `#[tauri::command]` — grant/release keyboard focus (click-driven only). |
+| `primary_display_size(app)` | `#[tauri::command]` — logical (CSS-pixel) size of the primary monitor, for sizing overlay UI against the display. Returns `DisplaySize { width, height }` (physical ÷ scale factor). |
 | `spawn_cursor_poll_thread(app)` | Background ~60 Hz cursor loop. |
 | `spawn_watchdog(app)` | Failsafe thread (hide/exit on stale heartbeats). Requires `Arc<Watchdog>` managed. |
 | `Watchdog` | Shared watchdog state (`default()`, `apply_env()`, `is_enabled()`, `set_enabled()`, `mark_ready()`, `heartbeat()`). |
 | `show_window(app)` / `hide_window(app)` / `exit_app(app, code)` | Window control used by the watchdog (and your own event handlers). |
 | `mark_non_rude(hwnd)` | Rude Window Manager exemption + shell poke. |
 | `overlay_bounds()` / `virtual_desktop_bounds()` | Physical bounds the overlay window should cover. |
-| `Rect` / `NamedRect` | Serializable region types (`focusable` metadata included). |
+| `Rect` / `NamedRect` / `DisplaySize` | Serializable types: region geometry (`focusable` metadata included) and logical display size. |
 
 ## Wiring it into your app
 
 ```toml
 [dependencies]
-hit_regions = { package = "hit-regions-rs", git = "https://github.com/Elixir-Piloting/hit-regions-rs", tag = "v1.0.0" }
+hit_regions = { package = "hit-regions-rs", git = "https://github.com/Elixir-Piloting/hit-regions-rs", tag = "v1.1.0" }
 ```
 
 ```rust
@@ -76,6 +77,7 @@ tauri::Builder::default()
     .invoke_handler(tauri::generate_handler![
         hit_regions::update_hit_regions,
         hit_regions::set_overlay_focus,
+        hit_regions::primary_display_size,
     ])
     .setup(|app| {
         let window = app.get_webview_window("main").unwrap();
@@ -107,7 +109,6 @@ The frontend half of the system is
 sends regions via `update_hit_regions`, drives focus via `set_overlay_focus`,
 and — via its `useOverlayLifecycle` hook — feeds the watchdog the events below.
 If you hand-roll the frontend instead of using the hook, it must emit:
-
 - `overlay-ready` — emitted once when the page has rendered. The window is
   created hidden and only shown after this.
 - `overlay-heartbeat` — emitted every ~2 s. Missing for ~10 s ⇒ hide (and in
@@ -120,9 +121,13 @@ The window should be created `visible: false`, `focusable: false`,
 `transparent: true`, `decorations: false`, `alwaysOnTop: true`,
 `skipTaskbar: true`, `resizable: false`.
 
+To size overlay UI against the display, hit-regions-web's `useDisplaySize` hook
+calls the `primary_display_size` command above. The overlay never moves between
+monitors, so the result can be fetched once and cached.
+
 ## Versioning
 
-Pinned by consumers to git tags (`tag = "v1.0.0"`). Bump by committing changes
+Pinned by consumers to git tags (`tag = "v1.1.0"`). Bump by committing changes
 to this repo and creating a new tag; point the dependency at the new tag.
 
 ## License

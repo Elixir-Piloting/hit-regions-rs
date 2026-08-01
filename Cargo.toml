@@ -1,0 +1,21 @@
+[package]
+name = "hit-regions-rs"
+version = "1.0.0"
+edition = "2021"
+description = "Selective click-through hit-region engine for Tauri v2 Windows overlay windows"
+license = "MIT"
+
+# The lib target is `hit_regions` so consuming apps can `use hit_regions::...`.
+# Consumers depend on this crate as `hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.0.0" }`.
+[lib]
+name = "hit_regions"
+
+[dependencies]
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+tauri = "2"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+] }

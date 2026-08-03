@@ -47,6 +47,11 @@ struct Inner {
     enabled: bool,
     /// Whether the window was hidden because heartbeats went stale.
     hidden_due_to_dead: bool,
+    /// While set, a stale heartbeat in the dev hide path (`enabled == false`)
+    /// yields `Action::None` instead of hiding the window. Used by debug window
+    /// mode so the very window being debugged is not hidden. Release auto-exit
+    /// (`enabled == true`) is unaffected.
+    suppress_hide: bool,
 }
 
 impl Default for Inner {
@@ -56,6 +61,7 @@ impl Default for Inner {
             last_heartbeat: None,
             enabled: !cfg!(debug_assertions),
             hidden_due_to_dead: false,
+            suppress_hide: false,
         }
     }
 }
@@ -87,6 +93,16 @@ impl Watchdog {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.inner.lock().unwrap().enabled = enabled;
+    }
+
+    /// Whether dev-mode hide-on-stale-heartbeat is currently suppressed.
+    pub fn is_suppressing_hide(&self) -> bool {
+        self.inner.lock().unwrap().suppress_hide
+    }
+
+    /// Suppress (or re-enable) the dev-mode hide-on-stale-heartbeat path.
+    pub fn set_suppress_hide(&self, suppressed: bool) {
+        self.inner.lock().unwrap().suppress_hide = suppressed;
     }
 
     /// Record the frontend's readiness signal. Returns `true` the first time it
@@ -177,6 +193,8 @@ pub fn spawn_watchdog(app: AppHandle) {
                         if inner.enabled {
                             inner.hidden_due_to_dead = true;
                             Action::Exit
+                        } else if inner.suppress_hide {
+                            Action::None
                         } else if !inner.hidden_due_to_dead {
                             inner.hidden_due_to_dead = true;
                             Action::Hide
@@ -203,4 +221,24 @@ pub fn spawn_watchdog(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Watchdog;
+
+    #[test]
+    fn suppress_hide_defaults_to_false() {
+        let watchdog = Watchdog::default();
+        assert!(!watchdog.is_suppressing_hide());
+    }
+
+    #[test]
+    fn set_suppress_hide_is_suppressing_roundtrip() {
+        let watchdog = Watchdog::default();
+        watchdog.set_suppress_hide(true);
+        assert!(watchdog.is_suppressing_hide());
+        watchdog.set_suppress_hide(false);
+        assert!(!watchdog.is_suppressing_hide());
+    }
 }

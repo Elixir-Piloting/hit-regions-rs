@@ -65,6 +65,10 @@ struct Inner {
     /// so the click-through toggle doesn't flicker when the cursor rests on a
     /// boundary between a region and empty space.
     hysteresis: f64,
+    /// Whether the cursor-poll thread is paused (debug window mode). While
+    /// paused the thread stops re-asserting `WS_EX_TOOLWINDOW` and forces the
+    /// window clickable; the engine owns both values until the pause is cleared.
+    paused: bool,
 }
 
 /// Managed state shared between the IPC commands (frontend) and the polling
@@ -82,6 +86,7 @@ impl Default for HitRegions {
                 offset_x: 0.0,
                 offset_y: 0.0,
                 hysteresis: 3.0,
+                paused: false,
             }),
         }
     }
@@ -131,6 +136,19 @@ impl HitRegions {
             inner.offset_y,
             inner.scale_factor,
         )
+    }
+
+    /// Whether the cursor-poll thread is paused (debug window mode).
+    pub fn is_paused(&self) -> bool {
+        self.inner.lock().unwrap().paused
+    }
+
+    /// Pause or resume the cursor-poll thread. While paused, the thread does not
+    /// re-assert `WS_EX_TOOLWINDOW` and forces `ignore_cursor_events(false)`, so
+    /// the engine can turn the overlay into an ordinary window without the loop
+    /// undoing the mutations every 16 ms.
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.lock().unwrap().paused = paused;
     }
 }
 
@@ -390,6 +408,19 @@ fn physical_to_logical(
     }
 }
 
+/// Pure decision helper for the poll loop. Returns `(skip_toolwindow, ignore_cursor_events)`.
+/// While paused the thread must not re-assert `WS_EX_TOOLWINDOW` (it fights
+/// `skip_taskbar(false)`) and must force the window clickable
+/// (`ignore_cursor_events(false)`), so the engine's debug-window mutations are
+/// never undone by the loop.
+fn poll_decision(paused: bool, should_ignore: bool) -> (bool, bool) {
+    if paused {
+        (true, false)
+    } else {
+        (false, should_ignore)
+    }
+}
+
 /// Spawn the background cursor-polling thread (~60 Hz).
 ///
 /// Each tick: sample the global cursor, decide whether click-through should be
@@ -418,9 +449,7 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
         let mut last_ignore: Option<bool> = None;
         let mut last_cursor: Option<(f64, f64)> = None;
         loop {
-            if let Some(hwnd) = hwnd {
-                assert_toolwindow(hwnd);
-            }
+            let paused = app.state::<HitRegions>().inner.lock().unwrap().paused;
 
             let should_ignore = match cursor_position_physical() {
                 Some((x, y)) => {
@@ -441,11 +470,19 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
                 None => true,
             };
 
-            if last_ignore != Some(should_ignore) {
-                if let Err(e) = window.set_ignore_cursor_events(should_ignore) {
-                    log::error!("failed to set_ignore_cursor_events({should_ignore}): {e}");
+            let (skip_toolwindow, ignore_cursor) = poll_decision(paused, should_ignore);
+
+            if !skip_toolwindow {
+                if let Some(hwnd) = hwnd {
+                    assert_toolwindow(hwnd);
                 }
-                last_ignore = Some(should_ignore);
+            }
+
+            if last_ignore != Some(ignore_cursor) {
+                if let Err(e) = window.set_ignore_cursor_events(ignore_cursor) {
+                    log::error!("failed to set_ignore_cursor_events({ignore_cursor}): {e}");
+                }
+                last_ignore = Some(ignore_cursor);
             }
 
             std::thread::sleep(Duration::from_millis(16)); // ~60 Hz
@@ -455,7 +492,7 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::physical_to_logical;
+    use super::{physical_to_logical, HitRegions, poll_decision};
 
     #[test]
     fn converts_physical_to_logical_at_200_percent_dpi() {
@@ -487,5 +524,31 @@ mod tests {
         let pos = physical_to_logical(123.0, 456.0, 0.0, 0.0, 1.0);
         assert_eq!(pos.x, 123.0);
         assert_eq!(pos.y, 456.0);
+    }
+
+    #[test]
+    fn paused_defaults_to_false() {
+        assert!(!HitRegions::default().is_paused());
+    }
+
+    #[test]
+    fn set_paused_is_paused_roundtrip() {
+        let regions = HitRegions::default();
+        regions.set_paused(true);
+        assert!(regions.is_paused());
+        regions.set_paused(false);
+        assert!(!regions.is_paused());
+    }
+
+    #[test]
+    fn poll_decision_forces_clickable_and_skips_toolwindow_when_paused() {
+        assert_eq!(poll_decision(true, true), (true, false));
+        assert_eq!(poll_decision(true, false), (true, false));
+    }
+
+    #[test]
+    fn poll_decision_passes_through_when_not_paused() {
+        assert_eq!(poll_decision(false, true), (false, true));
+        assert_eq!(poll_decision(false, false), (false, false));
     }
 }

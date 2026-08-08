@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, PostMessageW,
     RegisterWindowMessageW, SetPropW, SetWindowLongPtrW, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 /// A rectangle in CSS pixels, relative to the window's top-left corner — i.e. the
@@ -441,7 +441,37 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
                 None => true,
             };
 
-            if last_ignore != Some(should_ignore) {
+            // Read what Windows *actually* has on the window right now, rather
+            // than trusting our cached decision. The hide/show cycle used by the
+            // OLE file drag can leave the real WS_EX_TRANSPARENT bit out of sync
+            // with the cache; without this, the loop sees "already there" and
+            // never re-asserts, so the overlay keeps eating every click.
+            let os_ignore = hwnd.map(|h| {
+                // SAFETY: hwnd is a top-level window owned by this process.
+                let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+                (ex & (WS_EX_TRANSPARENT.0 as isize)) != 0
+            });
+
+            // Re-assert whenever the desired state differs from what we last
+            // decided OR from what the OS currently has. Both axes matter: the
+            // cache tracks our last *send*, the OS bit tracks our last *effect*,
+            // and they can diverge after a hide/show without a send.
+            if last_ignore != Some(should_ignore) || os_ignore != Some(should_ignore) {
+                if cfg!(debug_assertions) {
+                    let state = app.state::<HitRegions>();
+                    let n = state.inner.lock().unwrap().regions.len();
+                    let visible = window.is_visible().unwrap_or(false);
+                    let inside = !should_ignore;
+                    let pos = if let Some((x, y)) = last_cursor {
+                        state.to_logical_position(x, y)
+                    } else {
+                        CursorPosition { x: 0.0, y: 0.0 }
+                    };
+                    println!(
+                        "[clippy-dbg] regions={n} cursor=({:.0},{:.0}) visible={visible} inside={inside} -> should_ignore={} cache={:?} OS_WS_EX_TRANSPARENT={:?} (reassert)",
+                        pos.x, pos.y, should_ignore, last_ignore, os_ignore
+                    );
+                }
                 if let Err(e) = window.set_ignore_cursor_events(should_ignore) {
                     log::error!("failed to set_ignore_cursor_events({should_ignore}): {e}");
                 }

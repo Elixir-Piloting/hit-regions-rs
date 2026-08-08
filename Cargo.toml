@@ -1,12 +1,12 @@
 [package]
 name = "hit-regions-rs"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Selective click-through hit-region engine for Tauri v2 Windows overlay windows"
 license = "MIT"
 
 # The lib target is `hit_regions` so consuming apps can `use hit_regions::...`.
-# Consumers depend on this crate as `hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.0" }`.
+# Consumers depend on this crate as `hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.1" }`.
 [lib]
 name = "hit_regions"
 

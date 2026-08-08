@@ -25,7 +25,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, PostMessageW,
     RegisterWindowMessageW, SetPropW, SetWindowLongPtrW, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 /// A rectangle in CSS pixels, relative to the window's top-left corner — i.e. the
@@ -304,6 +305,53 @@ fn assert_toolwindow(hwnd: HWND) {
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, current | WS_EX_TOOLWINDOW.0 as isize);
         }
     }
+}
+
+/// Synchronously force the window's click-through state to match what the
+/// cursor poll would decide, **right now** — no waiting for the next ~60 Hz
+/// tick.
+///
+/// The OLE file-drag `hide()`/`show()` cycle can leave the real
+/// `WS_EX_TRANSPARENT` bit out of sync with tao's internal
+/// `IGNORE_CURSOR_EVENT` flag. When tao's flag is already `true`, a repeated
+/// `set_ignore_cursor_events(true)` is a **no-op** — tao's `apply_diff` returns
+/// early on an unchanged flag (window_state.rs `apply_diff` early-returns on an
+/// empty diff), so the OS style is never rewritten and the overlay can eat
+/// clicks for up to one poll tick (~16 ms), or forever if the tick is starved.
+///
+/// This fixes it deterministically: it re-sends through tao (so tao's internal
+/// flag stays consistent) **and** force-writes the raw extended-style bits
+/// directly via `SetWindowLongPtr`, independent of tao's flag cache.
+///
+/// Call this on the event-loop thread (e.g. inside a `run_on_main_thread`
+/// closure) after any hide/show cycle that could have clobbered the style.
+pub fn assert_click_through(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    let should_ignore = match cursor_position_physical() {
+        Some((x, y)) => {
+            let state = app.state::<HitRegions>();
+            !state.cursor_is_inside(x, y)
+        }
+        None => true,
+    };
+
+    // Keep tao's internal flag in sync; its own style rewrite fires only when
+    // the flag actually changes, which is precisely the case we must not rely on.
+    window
+        .set_ignore_cursor_events(should_ignore)
+        .map_err(|e| e.to_string())?;
+
+    // Force the raw bits regardless of tao's cache.
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    // SAFETY: hwnd is a top-level window owned by this process.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bits = WS_EX_TRANSPARENT.0 as isize | WS_EX_LAYERED.0 as isize;
+        let next = if should_ignore { ex | bits } else { ex & !bits };
+        if next != ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+    Ok(())
 }
 
 /// Undocumented shell-hook code: a window left full-screen mode.

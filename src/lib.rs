@@ -19,7 +19,7 @@
 //!
 //! ## What a consuming app must do
 //!
-//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.0" }`).
+//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.1" }`).
 //! 2. Manage the state: `app.manage(HitRegions::default())` and
 //!    `app.manage(Arc::new(Watchdog::default()))` on the `Builder`.
 //! 3. Register the commands in `invoke_handler!`:
@@ -34,8 +34,8 @@ pub mod hit_regions;
 pub mod overlay_watchdog;
 
 pub use hit_regions::{
-    cursor_position, mark_non_rude, overlay_bounds, primary_display_size, set_overlay_focus,
-    spawn_cursor_poll_thread, update_hit_regions, virtual_desktop_bounds, CursorPosition,
-    DisplaySize, HitRegions, NamedRect, Rect,
+    assert_click_through, cursor_position, mark_non_rude, overlay_bounds, primary_display_size,
+    set_overlay_focus, spawn_cursor_poll_thread, update_hit_regions, virtual_desktop_bounds,
+    CursorPosition, DisplaySize, HitRegions, NamedRect, Rect,
 };
 pub use overlay_watchdog::{exit_app, hide_window, show_window, spawn_watchdog, Watchdog};

@@ -19,7 +19,7 @@
 //!
 //! ## What a consuming app must do
 //!
-//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.1" }`).
+//! 1. Add the dependency (`hit_regions = { package = "hit-regions-rs", git = "...", tag = "v1.2.3" }`).
 //! 2. Manage the state: `app.manage(HitRegions::default())` and
 //!    `app.manage(Arc::new(Watchdog::default()))` on the `Builder`.
 //! 3. Register the commands in `invoke_handler!`:

@@ -320,8 +320,11 @@ fn assert_toolwindow(hwnd: HWND) {
 /// clicks for up to one poll tick (~16 ms), or forever if the tick is starved.
 ///
 /// This fixes it deterministically: it re-sends through tao (so tao's internal
-/// flag stays consistent) **and** force-writes the raw extended-style bits
-/// directly via `SetWindowLongPtr`, independent of tao's flag cache.
+/// flag stays consistent), force-writes the raw extended-style bits directly
+/// via `SetWindowLongPtr`, independent of tao's flag cache, and releases any
+/// leftover mouse capture an OLE `DoDragDrop` may have latched onto the window
+/// (a capture owner swallows every mouse message, bypassing `WS_EX_TRANSPARENT`
+/// entirely).
 ///
 /// Call this on the event-loop thread (e.g. inside a `run_on_main_thread`
 /// closure) after any hide/show cycle that could have clobbered the style.
@@ -342,6 +345,22 @@ pub fn assert_click_through(app: &AppHandle, window: &WebviewWindow) -> Result<(
 
     // Force the raw bits regardless of tao's cache.
     let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+
+    // OLE's DoDragDrop runs its own modal loop and calls SetCapture on the
+    // source window for the whole drag. Hiding that window mid-loop doesn't
+    // reliably release the capture, so after the re-show the HWND can still
+    // own mouse capture — and while any window owns capture, WM_NCHITTEST /
+    // WS_EX_TRANSPARENT are bypassed entirely and every click is routed to
+    // this window, no matter what the style bits say. Release it explicitly.
+    // GetCapture is thread-local (the calling thread's message queue), so this
+    // must run on the event-loop thread — which the caller guarantees.
+    unsafe {
+        let capture = windows::Win32::UI::Input::KeyboardAndMouse::GetCapture();
+        if capture == hwnd {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        }
+    }
+
     // SAFETY: hwnd is a top-level window owned by this process.
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);

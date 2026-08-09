@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -72,6 +73,12 @@ struct Inner {
 /// thread (cursor loop).
 pub struct HitRegions {
     inner: Mutex<Inner>,
+    /// Hard override: while set, the window is forced fully click-through
+    /// regardless of cursor position, region set, tao's cached flag, or the
+    /// `os_ignore` value on the HWND. Engaged by the app during post-drag
+    /// repair / ready-to-interact handoffs, exactly when region-based logic
+    /// proves unreliable (leftover rects, stale capture, hide/show races).
+    force_click_through: AtomicBool,
 }
 
 impl Default for HitRegions {
@@ -84,6 +91,7 @@ impl Default for HitRegions {
                 offset_y: 0.0,
                 hysteresis: 3.0,
             }),
+            force_click_through: AtomicBool::new(false),
         }
     }
 }
@@ -133,12 +141,34 @@ impl HitRegions {
             inner.scale_factor,
         )
     }
+
+    /// True if the window must be click-through no matter what the regions or
+    /// cursor say.
+    pub fn is_forced(&self) -> bool {
+        self.force_click_through.load(Ordering::SeqCst)
+    }
+
+    /// Lock the window to click-through (true) or restore region-based control
+    /// (false). While forced, the poll thread and [`assert_click_through`] both
+    /// act as if `should_ignore == true` unconditionally.
+    pub fn set_forced(&self, forced: bool) {
+        self.force_click_through.store(forced, Ordering::SeqCst);
+    }
 }
 
 /// Replace the full hit-region map. The frontend always sends the complete set.
 #[tauri::command]
 pub fn update_hit_regions(state: State<'_, HitRegions>, regions: Vec<NamedRect>) {
     state.replace(regions);
+}
+
+/// Lock the whole overlay to click-through (true) or restore region-based
+/// control (false). The app calls this right after a hide/show cycle (e.g. an
+/// OLE file drag) to guarantee the window can never eat clicks until the
+/// frontend explicitly re-opens an interactive region.
+#[tauri::command]
+pub fn set_force_click_through(state: State<'_, HitRegions>, forced: bool) {
+    state.set_forced(forced);
 }
 
 /// Logical (CSS-pixel) size of a monitor — `physical_size / scale_factor`, the
@@ -329,12 +359,15 @@ fn assert_toolwindow(hwnd: HWND) {
 /// Call this on the event-loop thread (e.g. inside a `run_on_main_thread`
 /// closure) after any hide/show cycle that could have clobbered the style.
 pub fn assert_click_through(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
-    let should_ignore = match cursor_position_physical() {
-        Some((x, y)) => {
-            let state = app.state::<HitRegions>();
-            !state.cursor_is_inside(x, y)
+    let state = app.state::<HitRegions>();
+    let forced = state.is_forced();
+    let should_ignore = if forced {
+        true
+    } else {
+        match cursor_position_physical() {
+            Some((x, y)) => !state.cursor_is_inside(x, y),
+            None => true,
         }
-        None => true,
     };
 
     // Keep tao's internal flag in sync; its own style rewrite fires only when
@@ -482,30 +515,36 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
             }
         }
 
-        let mut last_ignore: Option<bool> = None;
+let mut last_ignore: Option<bool> = None;
         let mut last_cursor: Option<(f64, f64)> = None;
+        let mut last_forced: Option<bool> = None;
         loop {
             if let Some(hwnd) = hwnd {
                 assert_toolwindow(hwnd);
             }
 
-            let should_ignore = match cursor_position_physical() {
-                Some((x, y)) => {
-                    // Expose the cursor to the frontend, in the same logical
-                    // coordinate space as the rects. Reuses this thread's frozen
-                    // scale/offset, and only emits when the position changed, so
-                    // a resting cursor doesn't produce a 60 Hz event stream.
-                    if last_cursor != Some((x, y)) {
-                        last_cursor = Some((x, y));
-                        let state = app.state::<HitRegions>();
-                        if let Err(e) = window.emit("cursor-moved", state.to_logical_position(x, y)) {
-                            log::error!("failed to emit cursor-moved: {e}");
+            let state = app.state::<HitRegions>();
+            let forced = state.is_forced();
+
+            let should_ignore = if forced {
+                true
+            } else {
+                match cursor_position_physical() {
+                    Some((x, y)) => {
+                        // Expose the cursor to the frontend, in the same logical
+                        // coordinate space as the rects. Reuses this thread's frozen
+                        // scale/offset, and only emits when the position changed, so
+                        // a resting cursor doesn't produce a 60 Hz event stream.
+                        if last_cursor != Some((x, y)) {
+                            last_cursor = Some((x, y));
+                            if let Err(e) = window.emit("cursor-moved", state.to_logical_position(x, y)) {
+                                log::error!("failed to emit cursor-moved: {e}");
+                            }
                         }
+                        !state.cursor_is_inside(x, y)
                     }
-                    let state = app.state::<HitRegions>();
-                    !state.cursor_is_inside(x, y)
+                    None => true,
                 }
-                None => true,
             };
 
             // Read what Windows *actually* has on the window right now, rather
@@ -523,9 +562,8 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
             // decided OR from what the OS currently has. Both axes matter: the
             // cache tracks our last *send*, the OS bit tracks our last *effect*,
             // and they can diverge after a hide/show without a send.
-            if last_ignore != Some(should_ignore) || os_ignore != Some(should_ignore) {
+            if last_ignore != Some(should_ignore) || os_ignore != Some(should_ignore) || last_forced != Some(forced) {
                 if cfg!(debug_assertions) {
-                    let state = app.state::<HitRegions>();
                     let n = state.inner.lock().unwrap().regions.len();
                     let visible = window.is_visible().unwrap_or(false);
                     let inside = !should_ignore;
@@ -535,14 +573,15 @@ pub fn spawn_cursor_poll_thread(app: AppHandle) {
                         CursorPosition { x: 0.0, y: 0.0 }
                     };
                     println!(
-                        "[clippy-dbg] regions={n} cursor=({:.0},{:.0}) visible={visible} inside={inside} -> should_ignore={} cache={:?} OS_WS_EX_TRANSPARENT={:?} (reassert)",
-                        pos.x, pos.y, should_ignore, last_ignore, os_ignore
+                        "[clippy-dbg] regions={n} cursor=({:.0},{:.0}) visible={visible} inside={inside} -> should_ignore={} cache={:?} OS_WS_EX_TRANSPARENT={:?} forced={} (reassert)",
+                        pos.x, pos.y, should_ignore, last_ignore, os_ignore, forced
                     );
                 }
                 if let Err(e) = window.set_ignore_cursor_events(should_ignore) {
                     log::error!("failed to set_ignore_cursor_events({should_ignore}): {e}");
                 }
                 last_ignore = Some(should_ignore);
+                last_forced = Some(forced);
             }
 
             std::thread::sleep(Duration::from_millis(16)); // ~60 Hz

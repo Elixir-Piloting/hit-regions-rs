@@ -35,7 +35,7 @@ pub mod overlay_watchdog;
 
 pub use hit_regions::{
     assert_click_through, cursor_position, mark_non_rude, overlay_bounds, primary_display_size,
-    set_overlay_focus, spawn_cursor_poll_thread, update_hit_regions, virtual_desktop_bounds,
-    CursorPosition, DisplaySize, HitRegions, NamedRect, Rect,
+    set_force_click_through, set_overlay_focus, spawn_cursor_poll_thread, update_hit_regions,
+    virtual_desktop_bounds, CursorPosition, DisplaySize, HitRegions, NamedRect, Rect,
 };
 pub use overlay_watchdog::{exit_app, hide_window, show_window, spawn_watchdog, Watchdog};

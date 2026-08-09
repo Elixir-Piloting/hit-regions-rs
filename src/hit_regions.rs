@@ -492,6 +492,27 @@ fn physical_to_logical(
 
 /// Spawn the background cursor-polling thread (~60 Hz).
 ///
+/// Enforce the click-through styles on the HWND directly, bypassing tao.
+///
+/// `set_ignore_cursor_events` re-runs tao's `apply_diff`, which early-returns when
+/// tao's *cached* `IGNORE_CURSOR_EVENT` flag is unchanged — even when the real OS
+/// `WS_EX_TRANSPARENT` / `WS_EX_LAYERED` bits were cleared underneath it (e.g. by
+/// an OLE drag's hide/show cycle). Until that cache flips, every re-send is a no-op
+/// and the overlay eats clicks. Writing the bits straight to the HWND here closes
+/// that gap: read-modify-write, skipped only when already correct, safe from any
+/// thread.
+fn raw_assert_click_through(hwnd: HWND, should_ignore: bool) {
+    // SAFETY: hwnd is a top-level window owned by this process.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bits = WS_EX_TRANSPARENT.0 as isize | WS_EX_LAYERED.0 as isize;
+        let next = if should_ignore { ex | bits } else { ex & !bits };
+        if next != ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+    }
+}
+
 /// Each tick: sample the global cursor, decide whether click-through should be
 /// on (`true`) or off (`false`), and call `set_ignore_cursor_events` **only when
 /// the state changes** — never on every tick. It only ever touches click-through
@@ -562,6 +583,15 @@ let mut last_ignore: Option<bool> = None;
             // decided OR from what the OS currently has. Both axes matter: the
             // cache tracks our last *send*, the OS bit tracks our last *effect*,
             // and they can diverge after a hide/show without a send.
+            // The tao re-send is unreliable: it early-returns on an unchanged
+            // cached flag even when the OS bit was cleared underneath. Always
+            // write the raw bits too — cheap read-modify-write, skipped when
+            // already correct. The condition below covers the cursor/region
+            // axes; the raw write covers the OS-vs-cache divergence either way.
+            if let Some(h) = hwnd {
+                raw_assert_click_through(h, should_ignore);
+            }
+
             if last_ignore != Some(should_ignore) || os_ignore != Some(should_ignore) || last_forced != Some(forced) {
                 if cfg!(debug_assertions) {
                     let n = state.inner.lock().unwrap().regions.len();
